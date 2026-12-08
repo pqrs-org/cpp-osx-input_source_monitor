@@ -9,9 +9,9 @@ Call slots when Input Source is changed.
 
 cpp-osx-input_source_monitor depends the following classes.
 
-- [Nod](https://github.com/fr00b0/nod)
 - [pqrs::dispatcher](https://github.com/pqrs-org/cpp-dispatcher)
 - [pqrs::osx::input_source](https://github.com/pqrs-org/cpp-osx-input_source)
+- [pqrs::signal_slot](https://github.com/pqrs-org/cpp-signal_slot)
 
 ## Install
 

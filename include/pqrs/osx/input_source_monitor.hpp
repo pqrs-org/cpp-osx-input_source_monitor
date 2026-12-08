@@ -10,9 +10,12 @@
 
 // Destroy `pqrs::osx::input_source_monitor` before you call `CFRunLoopStop(CFRunLoopGetMain())`.
 
-#include <nod/nod.hpp>
+#include <functional>
+#include <memory>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/osx/input_source.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
+#include <pqrs/signal_slot/signal.hpp>
 #include <utility>
 
 namespace pqrs::osx {
@@ -22,11 +25,24 @@ private:
   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  // Signals (invoked from the dispatcher thread)
+  struct handlers final {
+    std::function<void(cf::cf_ptr<TISInputSourceRef> input_source)> input_source_changed{};
+  };
 
-  nod::signal<void(cf::cf_ptr<TISInputSourceRef>)> input_source_changed;
+  // Omitted handlers are ignored. Changes are delivered on the dispatcher
+  // thread. Callbacks must not let exceptions escape.
+  // Lvalues are copied. Rvalues are cleared when their handlers are taken.
+  // Keep the connection while notifications are needed and reset or destroy
+  // it outside its callback.
+  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) {
+    return connect(handlers(callbacks));
+  }
 
-  // Methods
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) {
+    std::function<void(cf::cf_ptr<TISInputSourceRef>)> callback;
+    callback.swap(callbacks.input_source_changed);
+    return input_source_changed_.connect(std::move(callback));
+  }
 
   input_source_monitor(const input_source_monitor&) = delete;
 
@@ -57,8 +73,7 @@ public:
                                       nullptr,
                                       CFNotificationSuspensionBehaviorDeliverImmediately);
 
-      // Call `input_source_changed` slots for the current input source.
-
+      // Notify subscribers of the current input source.
       input_source_changed_callback();
     });
   }
@@ -109,7 +124,7 @@ private:
         last_input_source_ = input_source;
 
         enqueue_to_dispatcher([this, input_source] {
-          input_source_changed(input_source);
+          input_source_changed_(input_source);
         });
       }
     });
@@ -117,5 +132,6 @@ private:
 
   bool started_{false};
   cf::cf_ptr<TISInputSourceRef> last_input_source_;
+  signal_slot::signal<void(cf::cf_ptr<TISInputSourceRef>)> input_source_changed_;
 };
 } // namespace pqrs::osx

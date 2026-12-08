@@ -2,6 +2,7 @@
 #include <pqrs/osx/input_source_monitor.hpp>
 
 #include <memory>
+#include <utility>
 
 namespace {
 void wait_dispatcher(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatcher) {
@@ -31,8 +32,22 @@ int main() {
     auto monitor = std::make_shared<pqrs::osx::input_source_monitor>(dispatcher);
 
     expect(monitor != nullptr);
+    expect(!monitor->connect({}).connected());
+
+    pqrs::osx::input_source_monitor::handlers handlers{
+        .input_source_changed = [](const auto&) {},
+    };
+    auto copied_connection = monitor->connect(handlers);
+    expect(copied_connection.connected());
+    expect(static_cast<bool>(handlers.input_source_changed));
+
+    auto connection = monitor->connect(std::move(handlers));
+    expect(connection.connected());
+    expect(!handlers.input_source_changed);
 
     monitor = nullptr;
+    expect(!connection.connected());
+    expect(!copied_connection.connected());
 
     dispatcher->terminate();
     dispatcher = nullptr;
