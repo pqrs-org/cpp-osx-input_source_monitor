@@ -3,5 +3,6 @@
   "pqrs_osx_autorelease_pool",
   "pqrs_osx_input_source",
   "pqrs_signal_slot",
+  "pqrs_thread_wait",
   "ut"
 ]

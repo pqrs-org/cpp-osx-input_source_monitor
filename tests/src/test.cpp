@@ -1,3 +1,4 @@
+#include <pqrs/thread_wait.hpp>
 #include <boost/ut.hpp>
 #include <pqrs/osx/input_source_monitor.hpp>
 
@@ -7,19 +8,28 @@
 #include <utility>
 
 namespace {
+class test_dispatcher_client final : public pqrs::dispatcher::dispatcher_client {
+public:
+  explicit test_dispatcher_client(std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher)
+      : dispatcher_client(std::move(dispatcher)) {
+  }
+
+  ~test_dispatcher_client() override {
+    detach_from_dispatcher();
+  }
+};
+
 void wait_dispatcher(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispatcher) {
-  auto object_id = pqrs::dispatcher::make_new_object_id();
-  dispatcher->attach(object_id);
+  test_dispatcher_client barrier(dispatcher);
 
   for (auto i = 0; i < 2; ++i) {
     auto wait = pqrs::make_thread_wait();
-    dispatcher->enqueue(object_id, [wait] {
+    barrier.enqueue_to_dispatcher( [wait] {
       wait->notify();
     });
     wait->wait_notice();
   }
 
-  dispatcher->detach(object_id);
 }
 
 bool pump_main_queue_until(const auto& predicate) {
