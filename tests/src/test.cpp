@@ -1,6 +1,6 @@
-#include <pqrs/thread_wait.hpp>
 #include <boost/ut.hpp>
 #include <pqrs/osx/input_source_monitor.hpp>
+#include <pqrs/thread_wait.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -24,12 +24,11 @@ void wait_dispatcher(const std::shared_ptr<pqrs::dispatcher::dispatcher>& dispat
 
   for (auto i = 0; i < 2; ++i) {
     auto wait = pqrs::make_thread_wait();
-    barrier.enqueue_to_dispatcher( [wait] {
+    barrier.enqueue_to_dispatcher([wait] {
       wait->notify();
     });
     wait->wait_notice();
   }
-
 }
 
 bool pump_main_queue_until(const auto& predicate) {
