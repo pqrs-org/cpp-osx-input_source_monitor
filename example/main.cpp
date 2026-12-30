@@ -35,26 +35,27 @@ int main() {
       time_source,
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
 
-  auto monitor = std::make_unique<pqrs::osx::input_source_monitor>(dispatcher);
-
-  auto connection = monitor->connect({
-      .input_source_changed = [](const auto& input_source_ptr) {
-        if (input_source_ptr) {
-          std::cout << "input_source_changed: ";
-          if (auto input_source_id = pqrs::osx::input_source::make_input_source_id(*input_source_ptr)) {
-            std::cout << *input_source_id;
-          }
-          std::cout << std::endl;
-        }
+  auto result = pqrs::osx::input_source_monitor::make({
+      .dispatcher = dispatcher,
+      .handlers = {
+          .input_source_changed = [](const auto& input_source_ptr) {
+            std::cout << "input_source_changed: ";
+            if (auto input_source_id = pqrs::osx::input_source::make_input_source_id(*input_source_ptr)) {
+              std::cout << *input_source_id;
+            }
+            std::cout << std::endl;
+          },
       },
   });
-
-  monitor->async_start();
+  if (!result) {
+    std::cerr << pqrs::osx::input_source_monitor::make_error_message(result.error()) << std::endl;
+    dispatcher->terminate();
+    return 1;
+  }
 
   int exit_status = 0;
   std::thread signal_thread([&signals, &exit_status,
-                             monitor = std::move(monitor),
-                             connection = std::move(connection)]() mutable {
+                             monitor = std::move(*result)]() mutable {
     int received_signal;
     if (const auto error = sigwait(&signals, &received_signal); error != 0) {
       std::cerr << "Failed to wait for SIGINT: " << std::strerror(error) << std::endl;
@@ -63,7 +64,7 @@ int main() {
 
     // Removing the monitor's observer uses the main queue synchronously.
     // Keep the main run loop running until the monitor has been destroyed.
-    connection.reset();
+
     monitor.reset();
 
     // Schedule the stop on the main run loop so an early SIGINT is also

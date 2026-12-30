@@ -8,20 +8,20 @@
 
 // `pqrs::osx::input_source_monitor` can be used safely in a multi-threaded environment.
 
-// Keep the main run loop running when destroying a started monitor from
-// another thread so its observer can be removed. Destruction waits for
-// dispatcher work. If a callback uses the main queue synchronously, use
-// async_stop(completion) before destroying the monitor on the main thread.
+// Destroy a successfully created monitor on a thread other than the main
+// thread while the main run loop and dispatcher are still running. Destruction
+// waits for dispatcher callbacks, which may synchronously use the main queue,
+// then removes the native observer synchronously on the main queue. Destroying
+// a successfully created monitor on the main thread aborts before waiting.
 
-#include <cstdint>
+#include <cstdlib>
+#include <dispatch/dispatch.h>
+#include <expected>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <pqrs/dispatcher.hpp>
-#include <pqrs/gcd.hpp>
 #include <pqrs/osx/input_source.hpp>
-#include <pqrs/signal_slot/scoped_connection.hpp>
-#include <pqrs/signal_slot/signal.hpp>
+#include <pthread.h>
 #include <utility>
 
 namespace pqrs::osx {
@@ -31,175 +31,129 @@ private:
   pqrs::dispatcher::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
-  struct handlers final {
-    std::function<void(cf::cf_ptr<TISInputSourceRef> input_source)> input_source_changed{};
+  enum class make_error {
+    dispatcher_unavailable,
   };
 
-  // Omitted handlers are ignored. Changes are delivered on the dispatcher
-  // thread. Callbacks must not let exceptions escape.
-  // Lvalues are copied. Rvalues are cleared when their handlers are taken.
-  // Keep the connection while notifications are needed and reset or destroy
-  // it outside its callback.
-  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks) {
-    return connect(handlers(callbacks));
+  [[nodiscard]] static const char* make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::dispatcher_unavailable:
+        return "dispatcher is unavailable";
+    }
+    return "unknown make error";
   }
 
-  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks) {
-    std::function<void(cf::cf_ptr<TISInputSourceRef>)> callback;
-    callback.swap(callbacks.input_source_changed);
-    return input_source_changed_.connect(std::move(callback));
+  struct handlers final {
+    std::function<void(cf::cf_ptr<TISInputSourceRef> input_source)> input_source_changed;
+  };
+
+  struct make_parameters final {
+    // Keep this dispatcher running until monitor destruction finishes.
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    input_source_monitor::handlers handlers{};
+  };
+
+  // Install one handler group and automatically queue registration on the main
+  // queue. Deliver the initial source when available, then only source changes.
+  // Every notification carries a non-null input source; unavailable reads are skipped.
+  // Native reads run on the main thread; handlers run on the dispatcher and may
+  // arrive before make returns. Create and assign on the dispatcher if a handler
+  // accesses its owner. Omitted handlers are ignored. Handlers must not throw
+  // or destroy the monitor directly; defer destruction until they return.
+  // Return an error for an unavailable dispatcher. Allocation failures may throw.
+  [[nodiscard]] static std::expected<std::unique_ptr<input_source_monitor>, make_error> make(make_parameters parameters) {
+    auto dispatcher = parameters.dispatcher.lock();
+    if (!dispatcher) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto result = std::unique_ptr<input_source_monitor>(new input_source_monitor(dispatcher, std::move(parameters.handlers)));
+    if (!result->attached()) {
+      return std::unexpected(make_error::dispatcher_unavailable);
+    }
+    auto state = result.get();
+    result->startup_enqueued_ = true;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      state->start_observing();
+    });
+    return result;
   }
 
   input_source_monitor(const input_source_monitor&) = delete;
 
-  explicit input_source_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher)
-      : dispatcher_client(std::move(weak_dispatcher)) {
-    dispatcher_client_constructor_exception_guard_.initialize();
-  }
-
+  // Destroy off the main thread, keeping its run loop running throughout.
+  // Cancel queued notifications and wait for an executing handler, then remove
+  // the native observer before releasing callbacks or returning to the caller.
   ~input_source_monitor() override {
-    // Stop dispatcher work before invalidating the observer. Observer cleanup
-    // must also run when the dispatcher has already been terminated.
+    // Check before detach: an executing handler may be waiting synchronously
+    // on the main queue. Waiting for it here would deadlock; native removal
+    // would also dispatch_sync to the main queue itself. Factory failures have
+    // not queued startup and may safely release their partial object here.
+    if (startup_enqueued_ && pthread_main_np() != 0) {
+      std::abort();
+    }
     detach_from_dispatcher();
-    if (auto observer = observer_) {
-      gcd::dispatch_sync_on_main_queue(^{
-        observer->invalidate();
+    if (startup_enqueued_) {
+      // The serial main queue completes the previously submitted start first.
+      // The monitor stays alive until that block and removal have completed.
+      dispatch_sync(dispatch_get_main_queue(), ^{
+        stop_observing();
       });
     }
-  }
-
-  void async_start() {
-    enqueue_to_dispatcher([this] {
-      if (started_) {
-        return;
-      }
-
-      if (!observer_) {
-        // Invalidation runs on the main thread before destruction returns.
-        // While it is pending, native callbacks can still try to enqueue work,
-        // which the dispatcher rejects as soon as this monitor is detached.
-        observer_ = std::make_shared<input_source_observer>(
-            [this](std::uint64_t generation, input_source_ptr input_source) {
-              enqueue_to_dispatcher([this, generation, input_source = std::move(input_source)] {
-                if (!started_ || generation != generation_ || cf::equal(last_input_source_, input_source)) {
-                  return;
-                }
-
-                last_input_source_ = input_source;
-                input_source_changed_(input_source);
-              });
-            });
-      }
-
-      started_ = true;
-      const auto generation = ++generation_;
-      auto observer = observer_;
-      dispatch_async(dispatch_get_main_queue(), ^{
-        observer->start(generation);
-      });
-    });
-  }
-
-  void async_stop() {
-    (void)async_stop({});
-  }
-
-  // The completion runs on the main queue after any running input source
-  // callback has returned and the observer has been removed. It also runs
-  // when the monitor was already stopped. It can safely destroy the monitor.
-  // Keep the monitor, dispatcher and main run loop alive until completion.
-  // Returns false if the dispatcher rejects the request, with no completion.
-  // Completion callbacks must not let exceptions escape.
-  [[nodiscard]] bool async_stop(std::function<void()> completion) {
-    return enqueue_to_dispatcher([this, completion = std::move(completion)] {
-      if (!started_ && !completion) {
-        return;
-      }
-
-      auto observer = started_ ? observer_ : nullptr;
-      started_ = false;
-      last_input_source_.reset();
-      dispatch_async(dispatch_get_main_queue(), ^{
-        if (observer) {
-          observer->stop();
-        }
-        if (completion) {
-          completion();
-        }
-      });
-    });
   }
 
 private:
   using input_source_ptr = cf::cf_ptr<TISInputSourceRef>;
 
-  // Owns the native registration. Its methods and callback run on the main
-  // thread, including the TIS read. Dispatcher work never waits on them.
-  class input_source_observer final {
-  public:
-    explicit input_source_observer(std::function<void(std::uint64_t, input_source_ptr)> deliver)
-        : deliver_(std::move(deliver)) {
-    }
+  input_source_monitor(std::weak_ptr<dispatcher::dispatcher> weak_dispatcher,
+                       handlers callbacks)
+      : dispatcher_client(std::move(weak_dispatcher)),
+        callbacks_(std::move(callbacks)) {
+    dispatcher_client_constructor_exception_guard_.initialize();
+  }
 
-    void start(std::uint64_t generation) {
-      if (invalidated_) {
-        return;
-      }
+  // Registration, source reads and removal all run on the main thread.
+  void start_observing() {
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(),
+                                    this,
+                                    native_callback,
+                                    kTISNotifySelectedKeyboardInputSourceChanged,
+                                    nullptr,
+                                    CFNotificationSuspensionBehaviorDeliverImmediately);
+    update_input_source();
+  }
 
-      generation_ = generation;
-      CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(),
-                                      this,
-                                      callback,
-                                      kTISNotifySelectedKeyboardInputSourceChanged,
-                                      nullptr,
-                                      CFNotificationSuspensionBehaviorDeliverImmediately);
-      update();
-    }
+  void stop_observing() {
+    CFNotificationCenterRemoveObserver(CFNotificationCenterGetDistributedCenter(),
+                                       this,
+                                       kTISNotifySelectedKeyboardInputSourceChanged,
+                                       nullptr);
+  }
 
-    void stop() {
-      if (!generation_) {
-        return;
-      }
+  static void native_callback(CFNotificationCenterRef,
+                              void* observer,
+                              CFStringRef,
+                              const void*,
+                              CFDictionaryRef) {
+    static_cast<input_source_monitor*>(observer)->update_input_source();
+  }
 
-      generation_.reset();
-      CFNotificationCenterRemoveObserver(CFNotificationCenterGetDistributedCenter(),
-                                         this,
-                                         kTISNotifySelectedKeyboardInputSourceChanged,
-                                         nullptr);
-    }
-
-    void invalidate() {
-      // Destruction on the main thread can overtake an enqueued start.
-      invalidated_ = true;
-      stop();
-    }
-
-  private:
-    static void callback(CFNotificationCenterRef,
-                         void* observer,
-                         CFStringRef,
-                         const void*,
-                         CFDictionaryRef) {
-      static_cast<input_source_observer*>(observer)->update();
-    }
-
-    void update() {
-      if (generation_) {
-        if (auto input_source = osx::input_source::make_current_keyboard_input_source()) {
-          deliver_(*generation_, std::move(input_source));
+  void update_input_source() {
+    if (auto input_source = osx::input_source::make_current_keyboard_input_source()) {
+      // Destruction detaches before removing the observer, so callbacks
+      // still in flight can safely submit work that is then rejected.
+      enqueue_to_dispatcher([this, input_source = std::move(input_source)] {
+        if (!cf::equal(last_input_source_, input_source)) {
+          last_input_source_ = input_source;
+          if (const auto& callback = callbacks_.input_source_changed) {
+            callback(input_source);
+          }
         }
-      }
+      });
     }
+  }
 
-    const std::function<void(std::uint64_t, input_source_ptr)> deliver_;
-    std::optional<std::uint64_t> generation_;
-    bool invalidated_ = false;
-  };
-
-  std::shared_ptr<input_source_observer> observer_;
-  bool started_{false};
-  std::uint64_t generation_{0};
+  const handlers callbacks_;
   input_source_ptr last_input_source_;
-  signal_slot::signal<void(cf::cf_ptr<TISInputSourceRef>)> input_source_changed_;
+  bool startup_enqueued_{false};
 };
 } // namespace pqrs::osx
