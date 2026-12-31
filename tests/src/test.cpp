@@ -25,7 +25,9 @@ CFNotificationCallback callback = nullptr;
 std::atomic<int> registrations{0}, removals{0}, queries{0};
 std::atomic<bool> wrong_thread{false}, handler_running{false}, removed_during_handler{false};
 void check_thread() {
-  if (!pthread_main_np()) { wrong_thread = true; }
+  if (!pthread_main_np()) {
+    wrong_thread = true;
+  }
 }
 void add(CFNotificationCenterRef, const void* value, CFNotificationCallback function,
          CFStringRef, const void*, CFNotificationSuspensionBehavior) {
@@ -36,7 +38,9 @@ void add(CFNotificationCenterRef, const void* value, CFNotificationCallback func
 }
 void remove(CFNotificationCenterRef, const void* value, CFStringRef, const void*) {
   check_thread();
-  if (value != observer || handler_running) { removed_during_handler = true; }
+  if (value != observer || handler_running) {
+    removed_during_handler = true;
+  }
   observer = nullptr;
   callback = nullptr;
   ++removals;
@@ -44,7 +48,9 @@ void remove(CFNotificationCenterRef, const void* value, CFStringRef, const void*
 TISInputSourceRef copy_source() {
   check_thread();
   ++queries;
-  if (!source) { return nullptr; }
+  if (!source) {
+    return nullptr;
+  }
   // Real CF objects let CFEqual test equal content across separate snapshots.
   auto value = CFStringCreateMutable(kCFAllocatorDefault,
                                      0);
@@ -54,7 +60,9 @@ TISInputSourceRef copy_source() {
   return reinterpret_cast<TISInputSourceRef>(value);
 }
 void emit() {
-  if (!callback) { std::abort(); }
+  if (!callback) {
+    std::abort();
+  }
   callback(CFNotificationCenterGetDistributedCenter(),
            const_cast<void*>(observer),
            kTISNotifySelectedKeyboardInputSourceChanged,
@@ -119,7 +127,9 @@ public:
     auto main_done = std::make_shared<std::promise<void>>();
     auto main_future = main_done->get_future();
     dispatch_async(dispatch_get_main_queue(),
-                   ^{ main_done->set_value(); });
+                   ^{
+                     main_done->set_value();
+                   });
     finish(main_future);
     auto task = std::make_shared<std::promise<void>>();
     auto task_future = task->get_future();
@@ -191,7 +201,8 @@ child_result run_death_case(const char* executable, const char* mode) {
   while (waitpid(pid,
                  &status,
                  0) < 0 &&
-         errno == EINTR) {}
+         errno == EINTR) {
+  }
   return {true,
           false,
           status};
@@ -201,7 +212,9 @@ int run_death_case(std::string_view mode) {
   const rlimit no_core{0,
                        0};
   if (setrlimit(RLIMIT_CORE,
-                &no_core) != 0) { return 80; }
+                &no_core) != 0) {
+    return 80;
+  }
   test_context context;
   if (mode == "--destroy-main-thread") {
     // Even queued startup must not allow destruction on the main thread.
@@ -231,7 +244,8 @@ int run_death_case(std::string_view mode) {
       release_future.wait();
       reading_main.set_value();
       dispatch_sync(dispatch_get_main_queue(),
-                    ^{});
+                    ^{
+                    });
     }});
     if (!pump_until([&] {
           return entered_future.wait_for(0ms) == std::future_status::ready;
@@ -241,7 +255,9 @@ int run_death_case(std::string_view mode) {
     // Keep the main thread occupied: the handler cannot finish its synchronous
     // main queue call. Aborting after detach would deadlock this child.
     release.set_value();
-    if (reading_future.wait_for(5s) != std::future_status::ready) { std::_Exit(85); }
+    if (reading_future.wait_for(5s) != std::future_status::ready) {
+      std::_Exit(85);
+    }
     context.value.reset();
     std::_Exit(86);
   }
@@ -379,7 +395,9 @@ int main(int argc, char* argv[]) {
     context.create({.input_source_changed = [&, capture = std::move(capture)](const auto&) {
       native::handler_running = true;
       entered.set_value();
-      if (release_future.wait_for(5s) != std::future_status::ready) { std::abort(); }
+      if (release_future.wait_for(5s) != std::future_status::ready) {
+        std::abort();
+      }
       pqrs::gcd::dispatch_sync_on_main_queue(^{
         native::check_thread();
         read_finished = true;
@@ -388,7 +406,9 @@ int main(int argc, char* argv[]) {
     }});
     if (!pump_until([&] {
           return entered_future.wait_for(0ms) == std::future_status::ready;
-        })) { std::abort(); }
+        })) {
+      std::abort();
+    }
     auto destruction = std::async(std::launch::async, [&] {
       context.value.reset();
     });
@@ -421,7 +441,9 @@ int main(int argc, char* argv[]) {
       entered.set_value();
       release_future.wait();
     });
-    if (entered_future.wait_for(5s) != std::future_status::ready) { std::abort(); }
+    if (entered_future.wait_for(5s) != std::future_status::ready) {
+      std::abort();
+    }
     native::source = 2;
     native::emit();
     auto destruction = std::async(std::launch::async, [&] {
