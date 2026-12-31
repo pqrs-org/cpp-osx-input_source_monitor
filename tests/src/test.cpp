@@ -46,14 +46,20 @@ TISInputSourceRef copy_source() {
   ++queries;
   if (!source) { return nullptr; }
   // Real CF objects let CFEqual test equal content across separate snapshots.
-  auto value = CFStringCreateMutable(kCFAllocatorDefault, 0);
-  CFStringAppendCString(value, source == 1 ? "a" : "b", kCFStringEncodingUTF8);
+  auto value = CFStringCreateMutable(kCFAllocatorDefault,
+                                     0);
+  CFStringAppendCString(value,
+                        source == 1 ? "a" : "b",
+                        kCFStringEncodingUTF8);
   return reinterpret_cast<TISInputSourceRef>(value);
 }
 void emit() {
   if (!callback) { std::abort(); }
-  callback(CFNotificationCenterGetDistributedCenter(), const_cast<void*>(observer),
-           kTISNotifySelectedKeyboardInputSourceChanged, nullptr, nullptr);
+  callback(CFNotificationCenterGetDistributedCenter(),
+           const_cast<void*>(observer),
+           kTISNotifySelectedKeyboardInputSourceChanged,
+           nullptr,
+           nullptr);
 }
 } // namespace native
 
@@ -80,7 +86,9 @@ public:
 bool pump_until(const auto& predicate) {
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   while (!predicate() && std::chrono::steady_clock::now() < deadline) {
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode,
+                       0.01,
+                       false);
   }
   return predicate();
 }
@@ -110,7 +118,8 @@ public:
   void flush() {
     auto main_done = std::make_shared<std::promise<void>>();
     auto main_future = main_done->get_future();
-    dispatch_async(dispatch_get_main_queue(), ^{ main_done->set_value(); });
+    dispatch_async(dispatch_get_main_queue(),
+                   ^{ main_done->set_value(); });
     finish(main_future);
     auto task = std::make_shared<std::promise<void>>();
     auto task_future = task->get_future();
@@ -123,7 +132,8 @@ public:
   }
 
   void create(monitor::handlers handlers = {}) {
-    auto result = monitor::make({.dispatcher = dispatcher, .handlers = std::move(handlers)});
+    auto result = monitor::make({.dispatcher = dispatcher,
+                                 .handlers = std::move(handlers)});
     value = std::move(result.value());
   }
 
@@ -152,27 +162,46 @@ struct child_result final {
 };
 
 child_result run_death_case(const char* executable, const char* mode) {
-  char* arguments[]{const_cast<char*>(executable), const_cast<char*>(mode), nullptr};
+  char* arguments[]{const_cast<char*>(executable),
+                    const_cast<char*>(mode),
+                    nullptr};
   pid_t pid;
-  if (posix_spawnp(&pid, executable, nullptr, nullptr, arguments, *_NSGetEnviron()) != 0) {
+  if (posix_spawnp(&pid,
+                   executable,
+                   nullptr,
+                   nullptr,
+                   arguments,
+                   *_NSGetEnviron()) != 0) {
     return {};
   }
   const auto deadline = std::chrono::steady_clock::now() + 5s;
   int status = 0;
   while (std::chrono::steady_clock::now() < deadline) {
-    if (waitpid(pid, &status, WNOHANG) == pid) {
-      return {true, true, status};
+    if (waitpid(pid,
+                &status,
+                WNOHANG) == pid) {
+      return {true,
+              true,
+              status};
     }
     std::this_thread::sleep_for(10ms);
   }
-  kill(pid, SIGKILL);
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-  return {true, false, status};
+  kill(pid,
+       SIGKILL);
+  while (waitpid(pid,
+                 &status,
+                 0) < 0 &&
+         errno == EINTR) {}
+  return {true,
+          false,
+          status};
 }
 
 int run_death_case(std::string_view mode) {
-  const rlimit no_core{0, 0};
-  if (setrlimit(RLIMIT_CORE, &no_core) != 0) { return 80; }
+  const rlimit no_core{0,
+                       0};
+  if (setrlimit(RLIMIT_CORE,
+                &no_core) != 0) { return 80; }
   test_context context;
   if (mode == "--destroy-main-thread") {
     // Even queued startup must not allow destruction on the main thread.
@@ -184,10 +213,11 @@ int run_death_case(std::string_view mode) {
     context.create();
     context.flush();
     auto state = &context;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      state->value.reset();
-      std::_Exit(82);
-    });
+    dispatch_async(dispatch_get_main_queue(),
+                   ^{
+                     state->value.reset();
+                     std::_Exit(82);
+                   });
     CFRunLoopRun();
     std::_Exit(83);
   }
@@ -200,7 +230,8 @@ int run_death_case(std::string_view mode) {
       entered.set_value();
       release_future.wait();
       reading_main.set_value();
-      dispatch_sync(dispatch_get_main_queue(), ^{});
+      dispatch_sync(dispatch_get_main_queue(),
+                    ^{});
     }});
     if (!pump_until([&] {
           return entered_future.wait_for(0ms) == std::future_status::ready;
@@ -227,8 +258,11 @@ int main(int argc, char* argv[]) {
   using namespace std::chrono_literals;
 
   "main thread destruction aborts before waiting for dispatcher callbacks"_test = [executable = argv[0]] {
-    for (const auto* mode : {"--destroy-main-thread", "--destroy-main-queue", "--destroy-with-main-queue-reader"}) {
-      const auto result = run_death_case(executable, mode);
+    for (const auto* mode : {"--destroy-main-thread",
+                             "--destroy-main-queue",
+                             "--destroy-with-main-queue-reader"}) {
+      const auto result = run_death_case(executable,
+                                         mode);
       expect(result.spawned) << mode << fatal;
       expect(result.completed) << mode << fatal;
       expect(WIFSIGNALED(result.status)) << mode << fatal;
@@ -263,7 +297,8 @@ int main(int argc, char* argv[]) {
     test_context context;
     std::vector<bool> values;
     context.create({.input_source_changed = [&](const auto& source) {
-      values.push_back(CFEqual(*source, CFSTR("a")));
+      values.push_back(CFEqual(*source,
+                               CFSTR("a")));
     }});
     context.flush();
     expect(values == std::vector<bool>{true});
@@ -273,11 +308,14 @@ int main(int argc, char* argv[]) {
     native::source = 2;
     native::emit();
     context.flush();
-    expect(values == std::vector<bool>({true, false}));
+    expect(values == std::vector<bool>({true,
+                                        false}));
     native::source = 1;
     native::emit();
     context.flush();
-    expect(values == std::vector<bool>({true, false, true}));
+    expect(values == std::vector<bool>({true,
+                                        false,
+                                        true}));
     expect(native::queries.load() == 4_i);
     context.destroy();
     expect(native::registrations.load() == 1_i);

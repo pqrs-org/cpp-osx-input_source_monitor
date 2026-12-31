@@ -66,15 +66,17 @@ public:
     if (!dispatcher) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
-    auto result = std::unique_ptr<input_source_monitor>(new input_source_monitor(dispatcher, std::move(parameters.handlers)));
+    auto result = std::unique_ptr<input_source_monitor>(new input_source_monitor(dispatcher,
+                                                                                 std::move(parameters.handlers)));
     if (!result->attached()) {
       return std::unexpected(make_error::dispatcher_unavailable);
     }
     auto state = result.get();
     result->startup_enqueued_ = true;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      state->start_observing();
-    });
+    dispatch_async(dispatch_get_main_queue(),
+                   ^{
+                     state->start_observing();
+                   });
     return result;
   }
 
@@ -95,9 +97,10 @@ public:
     if (startup_enqueued_) {
       // The serial main queue completes the previously submitted start first.
       // The monitor stays alive until that block and removal have completed.
-      dispatch_sync(dispatch_get_main_queue(), ^{
-        stop_observing();
-      });
+      dispatch_sync(dispatch_get_main_queue(),
+                    ^{
+                      stop_observing();
+                    });
     }
   }
 
@@ -142,7 +145,8 @@ private:
       // Destruction detaches before removing the observer, so callbacks
       // still in flight can safely submit work that is then rejected.
       enqueue_to_dispatcher([this, input_source = std::move(input_source)] {
-        if (!cf::equal(last_input_source_, input_source)) {
+        if (!cf::equal(last_input_source_,
+                       input_source)) {
           last_input_source_ = input_source;
           if (const auto& callback = callbacks_.input_source_changed) {
             callback(input_source);
